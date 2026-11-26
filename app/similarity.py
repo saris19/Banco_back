@@ -43,3 +43,48 @@ def stem(token: str) -> str:
 def tokenize(text: str) -> list[str]:
     words = re.findall(r"[a-z0-9]+", normalize(text))
     return [stem(w) for w in words if len(w) > 2 and w not in SPANISH_STOPWORDS]
+
+
+def _tfidf_vectors(documents: list[list[str]]) -> list[dict[str, float]]:
+    doc_count = len(documents)
+    document_frequency = Counter(term for doc in documents for term in set(doc))
+    vectors = []
+    for doc in documents:
+        term_counts = Counter(doc)
+        total = sum(term_counts.values()) or 1
+        vectors.append(
+            {
+                term: (count / total) * (math.log((1 + doc_count) / (1 + document_frequency[term])) + 1)
+                for term, count in term_counts.items()
+            }
+        )
+    return vectors
+
+
+def _cosine(a: dict[str, float], b: dict[str, float]) -> float:
+    shared = set(a) & set(b)
+    dot = sum(a[t] * b[t] for t in shared)
+    norm_a = math.sqrt(sum(v * v for v in a.values()))
+    norm_b = math.sqrt(sum(v * v for v in b.values()))
+    return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
+
+
+def topic_text(title: str, description: str, keywords: str = "") -> str:
+    # Title and keywords are weighted double: they carry most of the meaning.
+    return f"{title} {title} {keywords} {keywords} {description}"
+
+
+def rank_similar(candidate_text: str, corpus: list[tuple[int, str]], limit: int = 5) -> list[tuple[int, float]]:
+    """Return [(item_id, score)] of corpus items most similar to the candidate."""
+    if not corpus:
+        return []
+    documents = [tokenize(candidate_text)] + [tokenize(text) for _, text in corpus]
+    vectors = _tfidf_vectors(documents)
+    candidate_vector = vectors[0]
+    scored = [
+        (item_id, round(_cosine(candidate_vector, vector), 3))
+        for (item_id, _), vector in zip(corpus, vectors[1:])
+    ]
+    scored = [item for item in scored if item[1] >= WARNING_THRESHOLD]
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:limit]
