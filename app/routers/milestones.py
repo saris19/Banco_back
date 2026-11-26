@@ -166,3 +166,27 @@ def submit_milestone(
     db.commit()
     db.refresh(milestone)
     return milestone_to_out(milestone)
+
+
+# ---------- Advisor: review ----------
+
+
+@router.post("/{milestone_id}/review", response_model=MilestoneOut)
+def review_milestone(
+    milestone_id: int, payload: MilestoneReview, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)
+):
+    milestone = get_milestone_as_advisor(db, milestone_id, user)
+    if milestone.status != MilestoneStatus.SUBMITTED:
+        raise ApiError(status.HTTP_409_CONFLICT, "milestone_not_reviewable", "Only submitted milestones can be reviewed.")
+    if payload.decision == MilestoneStatus.NEEDS_CHANGES and not payload.feedback.strip():
+        raise ApiError(
+            UNPROCESSABLE_CONTENT,
+            "feedback_required",
+            "Explain what the student must change.",
+        )
+    milestone.status = payload.decision
+    milestone.advisor_feedback = payload.feedback.strip()
+    milestone.reviewed_at = utc_now()
+    db.commit()
+    db.refresh(milestone)
+    return milestone_to_out(milestone)
