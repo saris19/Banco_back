@@ -43,3 +43,23 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def create_schema() -> None:
+    """Create missing tables, then add columns introduced after a table was first created.
+
+    ``create_all`` never alters existing tables, so a database deployed with an
+    older version of the models would miss the new columns. This lightweight
+    step adds them (as nullable columns) without needing a migration tool.
+    """
+    Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table in Base.metadata.sorted_tables:
+            existing = {column["name"] for column in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in existing:
+                    continue
+                column_type = column.type.compile(dialect=engine.dialect)
+                logger.info("Adding column %s.%s", table.name, column.name)
+                connection.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {column_type}'))
