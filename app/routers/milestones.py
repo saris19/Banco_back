@@ -74,3 +74,27 @@ def get_milestone_as_advisor(db: Session, milestone_id: int, user: User) -> Mile
 def ensure_not_past(due_date) -> None:
     if due_date < today():
         raise ApiError(UNPROCESSABLE_CONTENT, "due_date_in_past", "The due date cannot be in the past.")
+
+
+# ---------- Thesis tracks ----------
+
+
+@router.get("/tracks", response_model=list[ThesisTrackOut])
+def list_tracks(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Students see their own thesis, professors their advisees, admins every thesis in progress."""
+    query = (
+        select(Application)
+        .join(Topic)
+        .where(Application.status == ApplicationStatus.ACCEPTED)
+        .order_by(Application.reviewed_at.desc())
+    )
+    if user.role == UserRole.STUDENT:
+        query = query.where(Application.student_id == user.id)
+    elif user.role == UserRole.PROFESSOR:
+        query = query.where(Topic.professor_id == user.id)
+    return [thesis_track_to_out(application) for application in db.scalars(query)]
+
+
+@router.get("/tracks/{application_id}", response_model=ThesisTrackOut)
+def get_track_detail(application_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return thesis_track_to_out(get_track(db, application_id, user))
