@@ -105,3 +105,31 @@ class SimilarityResult(BaseModel):
 class TopicCreateResult(BaseModel):
     topic: TopicOut
     similar_topics: list[SimilarTopic]
+
+
+# ---------- Applications ----------
+
+
+class ApplicationCreate(BaseModel):
+    topic_id: int
+    motivation: str = Field(min_length=20, max_length=2000)
+
+
+class ApplicationReview(BaseModel):
+    decision: Literal[ApplicationStatus.ACCEPTED, ApplicationStatus.REJECTED]
+    feedback: str = Field(default="", max_length=2000)
+
+
+class ApplicationOut(BaseModel):
+    id: int
+    topic_id: int
+    topic_title: str
+    student_id: int
+    student_name: str
+    student_email: str
+    motivation: str
+    status: ApplicationStatus
+    feedback: str
+    closure_reason: ClosureReason | None
+    created_at: datetime
+    reviewed_at: datetime | None
