@@ -117,3 +117,64 @@ def list_received_applications(
     if application_status:
         query = query.where(Application.status == application_status)
     return [application_to_out(a) for a in db.scalars(query)]
+
+
+@router.post("/{application_id}/review", response_model=ApplicationOut)
+def review_application(
+    application_id: int,
+    payload: ApplicationReview,
+    db: Session = Depends(get_db),
+    user: User = Depends(professor_or_admin),
+):
+    application = get_application(db, application_id)
+    # Lock the topic row (PostgreSQL) so two simultaneous acceptances can't exceed its seats.
+    topic = db.get(Topic, application.topic_id, with_for_update=True)
+    if user.role != UserRole.ADMIN and topic.professor_id != user.id:
+        raise ApiError(status.HTTP_403_FORBIDDEN, "application_not_owner", "Only the topic's professor can review this application.")
+    if application.status != ApplicationStatus.PENDING:
+        raise ApiError(status.HTTP_409_CONFLICT, "application_already_reviewed", "This application was already reviewed.")
+
+    now = utc_now()
+    application.feedback = payload.feedback.strip()
+    application.reviewed_at = now
+
+    if payload.decision == ApplicationStatus.REJECTED:
+        application.status = ApplicationStatus.REJECTED
+        db.commit()
+        db.refresh(application)
+        return application_to_out(application)
+
+    # --- Acceptance: enforce "one topic per student" and "no over-assignment" ---
+    if topic.status != TopicStatus.AVAILABLE or topic.accepted_count >= topic.max_students:
+        raise ApiError(status.HTTP_409_CONFLICT, "no_seats_left", "The topic has no seats left.")
+    if student_has_assigned_topic(db, application.student_id):
+        raise ApiError(status.HTTP_409_CONFLICT, "student_assigned_elsewhere", "The student was already accepted on another topic.")
+
+    application.status = ApplicationStatus.ACCEPTED
+
+    # The student is now assigned: withdraw their other pending applications.
+    other_pending = db.scalars(
+        select(Application).where(
+            Application.student_id == application.student_id,
+            Application.status == ApplicationStatus.PENDING,
+            Application.id != application.id,
+        )
+    )
+    for other in other_pending:
+        other.status = ApplicationStatus.WITHDRAWN
+        other.closure_reason = ClosureReason.ACCEPTED_ELSEWHERE
+        other.reviewed_at = now
+
+    db.flush()
+    db.refresh(topic)
+    if topic.accepted_count >= topic.max_students:
+        topic.status = TopicStatus.ASSIGNED
+        for other in topic.applications:
+            if other.status == ApplicationStatus.PENDING:
+                other.status = ApplicationStatus.REJECTED
+                other.closure_reason = ClosureReason.SEATS_FILLED
+                other.reviewed_at = now
+
+    db.commit()
+    db.refresh(application)
+    return application_to_out(application)
