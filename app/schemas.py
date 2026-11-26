@@ -199,3 +199,41 @@ class ThesisTrackOut(BaseModel):
     accepted_at: datetime | None
     progress: ProgressSummary
     milestones: list[MilestoneOut]
+
+
+# ---------- AI assistant ----------
+
+
+class AiStatus(BaseModel):
+    enabled: bool
+    model: str | None
+
+
+class RecommendationRequest(BaseModel):
+    interests: str = Field(min_length=10, max_length=2000)
+
+
+class TopicRecommendation(BaseModel):
+    topic_id: int
+    title: str
+    research_line: str
+    professor_name: str
+    fit_score: float
+    reason: str
+
+
+class SuggestedMilestone(BaseModel):
+    title: str
+    description: str
+    due_date: date
+
+
+class MilestonePlanSuggestion(BaseModel):
+    milestones: list[SuggestedMilestone]
+
+
+class FeedbackDraft(BaseModel):
+    suggested_decision: MilestoneStatus
+    strengths: list[str]
+    improvements: list[str]
+    feedback: str
