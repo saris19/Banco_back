@@ -231,3 +231,52 @@ def recommend_topics(interests: str, program: str, topics: list[TopicContext], l
     ]
     ranked.sort(key=lambda r: r.fit_score, reverse=True)
     return ranked[:limit]
+
+
+# ---------- 3. Milestone plan ----------
+
+
+class _PlannedMilestone(BaseModel):
+    title: str
+    description: str
+    weeks_after_start: int
+
+
+class _MilestonePlan(BaseModel):
+    milestones: list[_PlannedMilestone]
+
+
+@dataclass(frozen=True)
+class PlannedMilestone:
+    title: str
+    description: str
+    due_date: date
+
+
+def suggest_milestone_plan(
+    topic: TopicContext, start_date: date, existing_titles: list[str], duration_weeks: int = 16
+) -> list[PlannedMilestone]:
+    system = (
+        "You help a thesis advisor plan the progress milestones of an undergraduate thesis "
+        f"that lasts about {duration_weeks} weeks. Propose 4 to 6 milestones in chronological "
+        "order, from project proposal to final document. Each milestone needs a short title, "
+        "a description of the concrete deliverable the student must hand in (what the advisor "
+        "will check), and `weeks_after_start` (1 to "
+        f"{duration_weeks}). Tailor the deliverables to this specific topic rather than "
+        "generic thesis steps. Skip milestones equivalent to the ones that already exist."
+    )
+    existing = "\n".join(f"<milestone>{title}</milestone>" for title in existing_titles) or "none"
+    prompt = (
+        f"<thesis_topic>\n{_topics_block([topic])}\n</thesis_topic>\n\n"
+        f"<existing_milestones>\n{existing}\n</existing_milestones>"
+    )
+    plan = _ask(system, prompt, _MilestonePlan)
+    weeks_cap = max(1, duration_weeks)
+    return [
+        PlannedMilestone(
+            title=m.title.strip()[:160],
+            description=m.description.strip(),
+            due_date=start_date + timedelta(weeks=min(max(1, m.weeks_after_start), weeks_cap)),
+        )
+        for m in plan.milestones
+    ]
