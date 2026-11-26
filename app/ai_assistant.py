@@ -280,3 +280,52 @@ def suggest_milestone_plan(
         )
         for m in plan.milestones
     ]
+
+
+# ---------- 4. Feedback draft for a delivery ----------
+
+
+class _FeedbackDraft(BaseModel):
+    suggested_decision: Literal["approved", "needs_changes"]
+    strengths: list[str]
+    improvements: list[str]
+    feedback: str
+
+
+@dataclass(frozen=True)
+class FeedbackDraft:
+    suggested_decision: str
+    strengths: list[str]
+    improvements: list[str]
+    feedback: str
+
+
+def draft_milestone_feedback(
+    topic: TopicContext,
+    milestone_title: str,
+    milestone_description: str,
+    submission_text: str,
+    submission_url: str,
+    previous_feedback: str,
+) -> FeedbackDraft:
+    system = (
+        "You assist a thesis advisor reviewing a student's milestone delivery. Compare the "
+        "delivery with what the milestone asked for. Suggest `approved` only if the "
+        "deliverable is complete enough to move on; otherwise `needs_changes`. List up to "
+        "three concrete strengths and up to three concrete improvements. Then write "
+        "`feedback`: a short, respectful message (max 120 words) the advisor can send to the "
+        "student as is, specific to the delivery. The advisor makes the final decision; you "
+        "only draft. If there was previous feedback, check whether it was addressed. The "
+        "delivery may only include a summary and a link you cannot open: judge the summary "
+        "and say so if evidence is missing."
+    )
+    prompt = (
+        f"<thesis_topic>\n{_topics_block([topic])}\n</thesis_topic>\n\n"
+        f"<milestone>\n<title>{milestone_title}</title>\n"
+        f"<expected_deliverable>{milestone_description}</expected_deliverable>\n</milestone>\n\n"
+        f"<previous_advisor_feedback>{previous_feedback or 'none'}</previous_advisor_feedback>\n\n"
+        f"<student_delivery>\n<summary>{submission_text}</summary>\n"
+        f"<link>{submission_url or 'none'}</link>\n</student_delivery>"
+    )
+    draft = _ask(system, prompt, _FeedbackDraft)
+    return FeedbackDraft(**json.loads(draft.model_dump_json()))
