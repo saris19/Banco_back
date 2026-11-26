@@ -121,3 +121,32 @@ class Application(Base):
     milestones: Mapped[list["Milestone"]] = relationship(
         back_populates="application", cascade="all, delete-orphan", order_by="Milestone.due_date"
     )
+
+
+class Milestone(Base):
+    """Progress milestone agreed between a student and their advisor."""
+
+    __tablename__ = "milestones"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    due_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[MilestoneStatus] = mapped_column(
+        Enum(MilestoneStatus), default=MilestoneStatus.PENDING
+    )
+    submission_text: Mapped[str] = mapped_column(Text, default="")
+    submission_url: Mapped[str] = mapped_column(String(500), default="")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    advisor_feedback: Mapped[str] = mapped_column(Text, default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+    application: Mapped[Application] = relationship(back_populates="milestones")
+
+    @property
+    def is_overdue(self) -> bool:
+        """Past its due date while still waiting for the student."""
+        waiting_for_student = self.status in (MilestoneStatus.PENDING, MilestoneStatus.NEEDS_CHANGES)
+        return waiting_for_student and self.due_date < today()
