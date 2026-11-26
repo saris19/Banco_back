@@ -184,3 +184,50 @@ def find_semantic_duplicates(
         for m in assessment.matches
         if m.topic_id in known_ids
     ]
+
+
+# ---------- 2. Topic recommendations ----------
+
+
+class _Recommendation(BaseModel):
+    topic_id: int
+    fit_score: float
+    reason: str
+
+
+class _RecommendationList(BaseModel):
+    recommendations: list[_Recommendation]
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    topic_id: int
+    fit_score: float
+    reason: str
+
+
+def recommend_topics(interests: str, program: str, topics: list[TopicContext], limit: int = 5) -> list[Recommendation]:
+    if not topics:
+        return []
+    topics = topics[: config.AI_MAX_TOPICS_PER_REQUEST]
+    system = (
+        "You are an academic advisor helping an undergraduate student choose a thesis topic "
+        "from a list of available topics. Rank the topics that fit the student's interests, "
+        "skills and program. `fit_score` goes from 0 to 1. The `reason` (one or two sentences, "
+        "addressed to the student) must connect something the student wrote to something "
+        f"concrete in the topic. Return at most {limit} topics with fit_score 0.3 or more, "
+        "best first. If nothing fits, return an empty list."
+    )
+    prompt = (
+        f"<student program=\"{program}\">\n<interests>{interests}</interests>\n</student>\n\n"
+        f"<available_topics>\n{_topics_block(topics)}\n</available_topics>"
+    )
+    result = _ask(system, prompt, _RecommendationList)
+    known_ids = {t.id for t in topics}
+    ranked = [
+        Recommendation(topic_id=r.topic_id, fit_score=_clamp(r.fit_score), reason=r.reason.strip())
+        for r in result.recommendations
+        if r.topic_id in known_ids
+    ]
+    ranked.sort(key=lambda r: r.fit_score, reverse=True)
+    return ranked[:limit]
