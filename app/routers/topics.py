@@ -202,3 +202,34 @@ def update_topic(
     db.commit()
     db.refresh(topic)
     return topic_to_out(topic)
+
+
+@router.post("/{topic_id}/close", response_model=TopicOut)
+def close_topic(topic_id: int, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    """Withdraws a topic; pending applications are automatically rejected."""
+    topic = get_owned_topic(db, topic_id, user)
+    if topic.accepted_count > 0:
+        raise ApiError(status.HTTP_409_CONFLICT, "topic_has_students", "A topic with accepted students cannot be closed.")
+    topic.status = TopicStatus.CLOSED
+    now = utc_now()
+    for application in topic.applications:
+        if application.status == ApplicationStatus.PENDING:
+            application.status = ApplicationStatus.REJECTED
+            application.closure_reason = ClosureReason.TOPIC_CLOSED
+            application.reviewed_at = now
+    db.commit()
+    db.refresh(topic)
+    return topic_to_out(topic)
+
+
+@router.post("/{topic_id}/reopen", response_model=TopicOut)
+def reopen_topic(topic_id: int, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    topic = get_owned_topic(db, topic_id, user)
+    if topic.status != TopicStatus.CLOSED:
+        raise ApiError(status.HTTP_409_CONFLICT, "topic_not_closed", "Only closed topics can be reopened.")
+    similar = find_similar_topics(db, topic.title, topic.description, topic.keywords, exclude_topic_id=topic.id)
+    raise_if_duplicate(similar, "duplicate_topic_on_reopen", "An equivalent topic was published while this one was closed.")
+    topic.status = TopicStatus.AVAILABLE
+    db.commit()
+    db.refresh(topic)
+    return topic_to_out(topic)
