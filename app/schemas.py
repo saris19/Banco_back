@@ -37,3 +37,71 @@ class UserOut(BaseModel):
     email: str
     role: UserRole
     program: str
+
+
+# ---------- Topics ----------
+
+
+class TopicCreate(BaseModel):
+    title: str = Field(min_length=10, max_length=200)
+    description: str = Field(min_length=30)
+    research_line: str = Field(min_length=3, max_length=120)
+    program: str = Field(min_length=3, max_length=120)
+    keywords: str = Field(default="", max_length=255)
+    max_students: int = Field(default=1, ge=1, le=3)
+
+
+class TopicUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=10, max_length=200)
+    description: str | None = Field(default=None, min_length=30)
+    research_line: str | None = Field(default=None, min_length=3, max_length=120)
+    program: str | None = Field(default=None, min_length=3, max_length=120)
+    keywords: str | None = Field(default=None, max_length=255)
+    max_students: int | None = Field(default=None, ge=1, le=3)
+
+
+class TopicOut(BaseModel):
+    id: int
+    title: str
+    description: str
+    research_line: str
+    program: str
+    keywords: str
+    max_students: int
+    status: TopicStatus
+    professor_id: int
+    professor_name: str
+    accepted_count: int
+    pending_count: int
+    created_at: datetime
+
+
+class SimilarityRequest(BaseModel):
+    title: str = Field(min_length=3)
+    description: str = ""
+    keywords: str = ""
+    exclude_topic_id: int | None = None
+    # False skips the AI pass (used by the live check while the user types).
+    semantic: bool = True
+
+
+class SimilarTopic(BaseModel):
+    topic_id: int
+    title: str
+    status: TopicStatus
+    professor_name: str
+    score: float
+    is_duplicate: bool
+    # "lexical" = shared words (TF-IDF); "semantic" = same idea in other words (AI).
+    method: Literal["lexical", "semantic"] = "lexical"
+    reason: str = ""
+
+
+class SimilarityResult(BaseModel):
+    matches: list[SimilarTopic]
+    semantic_used: bool
+
+
+class TopicCreateResult(BaseModel):
+    topic: TopicOut
+    similar_topics: list[SimilarTopic]
