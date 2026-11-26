@@ -1,0 +1,116 @@
+"""Thesis topic endpoints: browse, search, publish, edit, close and duplicate detection."""
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from .. import ai_assistant
+from ..database import get_db
+from ..errors import ApiError
+from ..models import ApplicationStatus, ClosureReason, Topic, TopicStatus, User, UserRole, utc_now
+from ..schemas import (
+    SimilarityRequest,
+    SimilarityResult,
+    SimilarTopic,
+    TopicCreate,
+    TopicCreateResult,
+    TopicOut,
+    TopicUpdate,
+)
+from ..security import get_current_user, professor_or_admin
+from ..serializers import topic_to_out
+from ..similarity import BLOCKING_THRESHOLD, WARNING_THRESHOLD, rank_similar, topic_text
+
+router = APIRouter(prefix="/api/topics", tags=["topics"])
+
+
+def to_topic_context(topic: Topic) -> ai_assistant.TopicContext:
+    return ai_assistant.TopicContext(
+        id=topic.id,
+        title=topic.title,
+        description=topic.description,
+        keywords=topic.keywords,
+        research_line=topic.research_line,
+        status=topic.status.value,
+        professor_name=topic.professor.full_name,
+    )
+
+
+def find_similar_topics(
+    db: Session,
+    title: str,
+    description: str,
+    keywords: str,
+    exclude_topic_id: int | None = None,
+    semantic: bool = True,
+) -> SimilarityResult:
+    """Compare a candidate idea with every non-closed topic in the bank.
+
+    Two engines run side by side and the highest score per topic wins:
+    - lexical: TF-IDF + cosine similarity (always available, offline);
+    - semantic: Claude judges whether two topics are the same thesis in different words.
+    """
+    query = select(Topic).where(Topic.status != TopicStatus.CLOSED).order_by(Topic.created_at.desc())
+    if exclude_topic_id is not None:
+        query = query.where(Topic.id != exclude_topic_id)
+    topics = {topic.id: topic for topic in db.scalars(query)}
+
+    corpus = [(t.id, topic_text(t.title, t.description, t.keywords)) for t in topics.values()]
+    best: dict[int, tuple[float, str, str]] = {
+        topic_id: (score, "lexical", "")
+        for topic_id, score in rank_similar(topic_text(title, description, keywords), corpus, limit=len(corpus))
+    }
+
+    semantic_used = False
+    if semantic and topics and ai_assistant.is_enabled():
+        try:
+            matches = ai_assistant.find_semantic_duplicates(
+                title, description, keywords, [to_topic_context(t) for t in topics.values()]
+            )
+            semantic_used = True
+        except ai_assistant.AiUnavailableError:
+            matches = []  # degrade to lexical-only detection
+        for match in matches:
+            if match.score >= best.get(match.topic_id, (0.0, "", ""))[0]:
+                best[match.topic_id] = (match.score, "semantic", match.reason)
+
+    ranked = sorted(
+        ((topic_id, *values) for topic_id, values in best.items() if values[0] >= WARNING_THRESHOLD),
+        key=lambda item: item[1],
+        reverse=True,
+    )[:5]
+    return SimilarityResult(
+        semantic_used=semantic_used,
+        matches=[
+            SimilarTopic(
+                topic_id=topic_id,
+                title=topics[topic_id].title,
+                status=topics[topic_id].status,
+                professor_name=topics[topic_id].professor.full_name,
+                score=score,
+                is_duplicate=score >= BLOCKING_THRESHOLD,
+                method=method,
+                reason=reason,
+            )
+            for topic_id, score, method, reason in ranked
+        ],
+    )
+
+
+def raise_if_duplicate(result: SimilarityResult, code: str, message: str) -> None:
+    duplicates = [item for item in result.matches if item.is_duplicate]
+    if duplicates:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            code,
+            message,
+            similar_topics=[item.model_dump(mode="json") for item in duplicates],
+        )
+
+
+def get_owned_topic(db: Session, topic_id: int, user: User) -> Topic:
+    topic = db.get(Topic, topic_id)
+    if topic is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "topic_not_found", "Topic not found.")
+    if user.role != UserRole.ADMIN and topic.professor_id != user.id:
+        raise ApiError(status.HTTP_403_FORBIDDEN, "topic_not_owner", "Only the professor who published the topic can change it.")
+    return topic
