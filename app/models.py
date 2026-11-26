@@ -50,3 +50,18 @@ def utc_now() -> datetime:
 
 def today() -> date:
     return utc_now().date()
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[UserRole] = mapped_column(Enum(UserRole), default=UserRole.STUDENT)
+    program: Mapped[str] = mapped_column(String(120), default=DEFAULT_PROGRAM)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+    topics: Mapped[list["Topic"]] = relationship(back_populates="professor")
+    applications: Mapped[list["Application"]] = relationship(back_populates="student")
