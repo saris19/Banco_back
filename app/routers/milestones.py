@@ -98,3 +98,50 @@ def list_tracks(db: Session = Depends(get_db), user: User = Depends(get_current_
 @router.get("/tracks/{application_id}", response_model=ThesisTrackOut)
 def get_track_detail(application_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return thesis_track_to_out(get_track(db, application_id, user))
+
+
+# ---------- Advisor: define milestones ----------
+
+
+@router.post("", response_model=MilestoneOut, status_code=status.HTTP_201_CREATED)
+def create_milestone(payload: MilestoneCreate, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    application = get_track(db, payload.application_id, user)
+    if not is_advisor(user, application):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "milestone_not_advisor", "Only the student's advisor can manage this milestone.")
+    ensure_not_past(payload.due_date)
+    milestone = Milestone(
+        application_id=application.id,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        due_date=payload.due_date,
+    )
+    db.add(milestone)
+    db.commit()
+    db.refresh(milestone)
+    return milestone_to_out(milestone)
+
+
+@router.put("/{milestone_id}", response_model=MilestoneOut)
+def update_milestone(
+    milestone_id: int, payload: MilestoneUpdate, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)
+):
+    milestone = get_milestone_as_advisor(db, milestone_id, user)
+    if milestone.status == MilestoneStatus.APPROVED:
+        raise ApiError(status.HTTP_409_CONFLICT, "milestone_locked", "Approved milestones cannot be changed.")
+    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if "due_date" in changes and changes["due_date"] != milestone.due_date:
+        ensure_not_past(changes["due_date"])
+    for field, value in changes.items():
+        setattr(milestone, field, value.strip() if isinstance(value, str) else value)
+    db.commit()
+    db.refresh(milestone)
+    return milestone_to_out(milestone)
+
+
+@router.delete("/{milestone_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_milestone(milestone_id: int, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    milestone = get_milestone_as_advisor(db, milestone_id, user)
+    if milestone.status != MilestoneStatus.PENDING:
+        raise ApiError(status.HTTP_409_CONFLICT, "milestone_locked", "Only milestones without deliveries can be deleted.")
+    db.delete(milestone)
+    db.commit()
