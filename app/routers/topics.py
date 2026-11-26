@@ -168,3 +168,37 @@ def get_topic(topic_id: int, db: Session = Depends(get_db), _: User = Depends(ge
     if topic is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "topic_not_found", "Topic not found.")
     return topic_to_out(topic)
+
+
+@router.post("", response_model=TopicCreateResult, status_code=status.HTTP_201_CREATED)
+def create_topic(payload: TopicCreate, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    similar = find_similar_topics(db, payload.title, payload.description, payload.keywords)
+    raise_if_duplicate(similar, "duplicate_topic", "An equivalent topic already exists in the bank.")
+    topic = Topic(**payload.model_dump(), professor_id=user.id)
+    db.add(topic)
+    db.commit()
+    db.refresh(topic)
+    return TopicCreateResult(topic=topic_to_out(topic), similar_topics=similar.matches)
+
+
+@router.put("/{topic_id}", response_model=TopicOut)
+def update_topic(
+    topic_id: int, payload: TopicUpdate, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)
+):
+    topic = get_owned_topic(db, topic_id, user)
+    if topic.accepted_count > 0:
+        raise ApiError(status.HTTP_409_CONFLICT, "topic_has_students", "A topic with accepted students cannot be edited.")
+    changes = payload.model_dump(exclude_unset=True)
+    if {"title", "description", "keywords"} & changes.keys():
+        merged = {
+            "title": changes.get("title", topic.title),
+            "description": changes.get("description", topic.description),
+            "keywords": changes.get("keywords", topic.keywords),
+        }
+        similar = find_similar_topics(db, **merged, exclude_topic_id=topic.id)
+        raise_if_duplicate(similar, "duplicate_topic_on_update", "These changes would duplicate an existing topic.")
+    for field, value in changes.items():
+        setattr(topic, field, value)
+    db.commit()
+    db.refresh(topic)
+    return topic_to_out(topic)
