@@ -84,3 +84,22 @@ def apply_to_topic(payload: ApplicationCreate, db: Session = Depends(get_db), st
     db.commit()
     db.refresh(application)
     return application_to_out(application)
+
+
+@router.get("/mine", response_model=list[ApplicationOut])
+def list_my_applications(db: Session = Depends(get_db), student: User = Depends(student_only)):
+    query = select(Application).where(Application.student_id == student.id).order_by(Application.created_at.desc())
+    return [application_to_out(a) for a in db.scalars(query)]
+
+
+@router.post("/{application_id}/withdraw", response_model=ApplicationOut)
+def withdraw_application(application_id: int, db: Session = Depends(get_db), student: User = Depends(student_only)):
+    application = get_application(db, application_id)
+    if application.student_id != student.id:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "application_not_found", "Application not found.")
+    if application.status != ApplicationStatus.PENDING:
+        raise ApiError(status.HTTP_409_CONFLICT, "only_pending_withdrawable", "Only pending applications can be withdrawn.")
+    application.status = ApplicationStatus.WITHDRAWN
+    db.commit()
+    db.refresh(application)
+    return application_to_out(application)
