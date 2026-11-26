@@ -129,3 +129,58 @@ class TopicContext:
     research_line: str
     status: str
     professor_name: str = ""
+
+
+# ---------- 1. Semantic duplicate detection ----------
+
+
+class _SemanticMatch(BaseModel):
+    topic_id: int
+    similarity: float
+    reason: str
+
+
+class _DuplicateAssessment(BaseModel):
+    matches: list[_SemanticMatch]
+
+
+@dataclass(frozen=True)
+class SemanticMatch:
+    topic_id: int
+    score: float
+    reason: str
+
+
+def find_semantic_duplicates(
+    title: str, description: str, keywords: str, topics: list[TopicContext]
+) -> list[SemanticMatch]:
+    if not topics:
+        return []
+    topics = topics[: config.AI_MAX_TOPICS_PER_REQUEST]
+    system = (
+        "You review a university thesis-topic bank. Your job is to stop two students from "
+        "working on the same thesis. Compare a candidate idea with the existing topics and "
+        "score how much of the research problem, goal and approach they share, regardless "
+        "of wording.\n"
+        "Scoring scale for `similarity`:\n"
+        "- 0.90-1.00: the same thesis (same problem, goal and method), even if paraphrased.\n"
+        "- 0.75-0.89: largely overlapping; one would make the other redundant.\n"
+        "- 0.40-0.74: related area or shared component, but a distinct thesis.\n"
+        "- below 0.40: different work; do not report it.\n"
+        "Sharing a technology (e.g. both use machine learning) or a field is NOT enough for a "
+        "high score; what matters is the research problem being solved.\n"
+        "Return only topics scoring 0.40 or more, with a one-sentence `reason` that names "
+        "the concrete overlap."
+    )
+    prompt = (
+        f"<existing_topics>\n{_topics_block(topics)}\n</existing_topics>\n\n"
+        f"<candidate>\n<title>{title}</title>\n<keywords>{keywords}</keywords>\n"
+        f"<description>{description}</description>\n</candidate>"
+    )
+    assessment = _ask(system, prompt, _DuplicateAssessment)
+    known_ids = {t.id for t in topics}
+    return [
+        SemanticMatch(topic_id=m.topic_id, score=_clamp(m.similarity), reason=m.reason.strip())
+        for m in assessment.matches
+        if m.topic_id in known_ids
+    ]
