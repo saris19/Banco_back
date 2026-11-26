@@ -65,3 +65,31 @@ class User(Base):
 
     topics: Mapped[list["Topic"]] = relationship(back_populates="professor")
     applications: Mapped[list["Application"]] = relationship(back_populates="student")
+
+
+class Topic(Base):
+    __tablename__ = "topics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    research_line: Mapped[str] = mapped_column(String(120))
+    program: Mapped[str] = mapped_column(String(120))
+    keywords: Mapped[str] = mapped_column(String(255), default="")
+    max_students: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[TopicStatus] = mapped_column(Enum(TopicStatus), default=TopicStatus.AVAILABLE)
+    professor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+    professor: Mapped[User] = relationship(back_populates="topics")
+    applications: Mapped[list["Application"]] = relationship(
+        back_populates="topic", cascade="all, delete-orphan"
+    )
+
+    @property
+    def accepted_count(self) -> int:
+        return sum(1 for app in self.applications if app.status == ApplicationStatus.ACCEPTED)
+
+    @property
+    def pending_count(self) -> int:
+        return sum(1 for app in self.applications if app.status == ApplicationStatus.PENDING)
