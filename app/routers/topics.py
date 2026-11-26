@@ -114,3 +114,57 @@ def get_owned_topic(db: Session, topic_id: int, user: User) -> Topic:
     if user.role != UserRole.ADMIN and topic.professor_id != user.id:
         raise ApiError(status.HTTP_403_FORBIDDEN, "topic_not_owner", "Only the professor who published the topic can change it.")
     return topic
+
+
+@router.get("", response_model=list[TopicOut])
+def list_topics(
+    q: str | None = Query(default=None, description="Free text: title, description or keywords"),
+    topic_status: TopicStatus | None = Query(default=None, alias="status"),
+    research_line: str | None = None,
+    program: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    query = select(Topic).order_by(Topic.created_at.desc())
+    if q:
+        pattern = f"%{q.strip()}%"
+        query = query.where(
+            or_(Topic.title.ilike(pattern), Topic.description.ilike(pattern), Topic.keywords.ilike(pattern))
+        )
+    if topic_status:
+        query = query.where(Topic.status == topic_status)
+    if research_line:
+        query = query.where(Topic.research_line == research_line)
+    if program:
+        query = query.where(Topic.program == program)
+    return [topic_to_out(topic) for topic in db.scalars(query)]
+
+
+@router.get("/filters")
+def list_filters(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Distinct values used by the search filters in the UI."""
+    lines = db.scalars(select(Topic.research_line).distinct().order_by(Topic.research_line)).all()
+    programs = db.scalars(select(Topic.program).distinct().order_by(Topic.program)).all()
+    return {"research_lines": lines, "programs": programs}
+
+
+@router.get("/mine", response_model=list[TopicOut])
+def list_my_topics(db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    query = select(Topic).where(Topic.professor_id == user.id).order_by(Topic.created_at.desc())
+    return [topic_to_out(topic) for topic in db.scalars(query)]
+
+
+@router.post("/similarity", response_model=SimilarityResult)
+def check_similarity(payload: SimilarityRequest, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Lets anyone check whether an idea is already in the bank before proposing it."""
+    return find_similar_topics(
+        db, payload.title, payload.description, payload.keywords, payload.exclude_topic_id, payload.semantic
+    )
+
+
+@router.get("/{topic_id}", response_model=TopicOut)
+def get_topic(topic_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    topic = db.get(Topic, topic_id)
+    if topic is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "topic_not_found", "Topic not found.")
+    return topic_to_out(topic)
