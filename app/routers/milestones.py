@@ -1,0 +1,76 @@
+"""Milestone tracking between a student and their advisor.
+
+Once a professor accepts an application, that professor becomes the
+student's advisor and the application becomes a *thesis track*:
+
+1. The advisor defines milestones with a due date (proposal, progress reports, final document...).
+2. The student submits each milestone (summary + optional link to the document).
+3. The advisor approves it or asks for changes with feedback; the student can resubmit.
+4. Progress (% approved) and overdue milestones are visible to the student,
+   the advisor and the program coordination.
+"""
+from fastapi import APIRouter, Depends, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from ..errors import UNPROCESSABLE_CONTENT, ApiError
+from ..models import (
+    Application,
+    ApplicationStatus,
+    Milestone,
+    MilestoneStatus,
+    Topic,
+    User,
+    UserRole,
+    today,
+    utc_now,
+)
+from ..schemas import (
+    MilestoneCreate,
+    MilestoneOut,
+    MilestoneReview,
+    MilestoneSubmit,
+    MilestoneUpdate,
+    ThesisTrackOut,
+)
+from ..security import get_current_user, professor_or_admin, student_only
+from ..serializers import milestone_to_out, thesis_track_to_out
+
+router = APIRouter(prefix="/api/milestones", tags=["milestones"])
+
+
+# ---------- Access helpers ----------
+
+
+def is_advisor(user: User, application: Application) -> bool:
+    return user.role == UserRole.ADMIN or application.topic.professor_id == user.id
+
+
+def get_track(db: Session, application_id: int, user: User) -> Application:
+    """An accepted application the user can see (its student, its advisor or an admin)."""
+    application = db.get(Application, application_id)
+    if application is None or application.status != ApplicationStatus.ACCEPTED:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "track_not_found", "No thesis in progress with that id.")
+    if not (is_advisor(user, application) or application.student_id == user.id):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "forbidden", "You are not allowed to perform this action.")
+    return application
+
+
+def get_milestone(db: Session, milestone_id: int) -> Milestone:
+    milestone = db.get(Milestone, milestone_id)
+    if milestone is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "milestone_not_found", "Milestone not found.")
+    return milestone
+
+
+def get_milestone_as_advisor(db: Session, milestone_id: int, user: User) -> Milestone:
+    milestone = get_milestone(db, milestone_id)
+    if not is_advisor(user, milestone.application):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "milestone_not_advisor", "Only the student's advisor can manage this milestone.")
+    return milestone
+
+
+def ensure_not_past(due_date) -> None:
+    if due_date < today():
+        raise ApiError(UNPROCESSABLE_CONTENT, "due_date_in_past", "The due date cannot be in the past.")
