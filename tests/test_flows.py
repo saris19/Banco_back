@@ -221,3 +221,189 @@ def test_pending_limit(server):
     ]
     assert [r.status_code for r in results] == [201, 201, 201, 409]
     assert error_code(results[-1]) == "pending_limit_reached"
+
+
+# ---------- Milestones ----------
+
+
+def advisee_track(client: TestClient) -> dict:
+    tracks = client.get("/api/milestones/tracks").json()
+    return next(t for t in tracks if t["student_email"] == ADVISEE)
+
+
+def test_seeded_track_reports_progress_and_overdue(server):
+    track = advisee_track(login(ADVISEE))
+    assert track["advisor_name"] == "Andrés Muñoz Guerrero"
+    progress = track["progress"]
+    assert progress == {"total": 4, "approved": 1, "submitted": 1, "overdue": 1, "percent": 25}
+    assert [m["is_overdue"] for m in track["milestones"]] == [False, False, True, False]
+
+
+def test_tracks_are_scoped_by_role(server):
+    assert [t["student_email"] for t in login(ADVISEE).get("/api/milestones/tracks").json()] == [ADVISEE]
+    andres_students = {t["student_email"] for t in login(ANDRES).get("/api/milestones/tracks").json()}
+    assert andres_students == {ADVISEE}
+    assert len(login(ADMIN).get("/api/milestones/tracks").json()) >= 2
+    track_id = advisee_track(login(ADVISEE))["application_id"]
+    assert login(RIVAL).get(f"/api/milestones/tracks/{track_id}").status_code == 403
+
+
+def test_milestone_lifecycle(server):
+    advisor = login(ANDRES)
+    student = login(ADVISEE)
+    track_id = advisee_track(student)["application_id"]
+    due = (date.today() + timedelta(days=20)).isoformat()
+
+    past = advisor.post(
+        "/api/milestones",
+        json={"application_id": track_id, "title": "Hito atrasado", "due_date": "2000-01-01"},
+    )
+    assert past.status_code == 422 and error_code(past) == "due_date_in_past"
+
+    other_professor = login(LAURA).post(
+        "/api/milestones", json={"application_id": track_id, "title": "Intruso", "due_date": due}
+    )
+    assert other_professor.status_code == 403
+
+    created = advisor.post(
+        "/api/milestones",
+        json={"application_id": track_id, "title": "Prototipo de pruebas", "description": "Script automatizado.", "due_date": due},
+    )
+    assert created.status_code == 201, created.text
+    milestone_id = created.json()["id"]
+
+    # the student cannot review, the advisor cannot review before a delivery
+    assert student.post(f"/api/milestones/{milestone_id}/review", json={"decision": "approved"}).status_code == 403
+    early = advisor.post(f"/api/milestones/{milestone_id}/review", json={"decision": "approved"})
+    assert early.status_code == 409 and error_code(early) == "milestone_not_reviewable"
+
+    submission = {"submission_text": "Adjunto el script de pruebas con ZAP y su documentación.", "submission_url": "https://drive.example.com/script"}
+    submitted = student.post(f"/api/milestones/{milestone_id}/submit", json=submission)
+    assert submitted.status_code == 200 and submitted.json()["status"] == "submitted"
+    assert student.post(f"/api/milestones/{milestone_id}/submit", json=submission).status_code == 409
+
+    no_feedback = advisor.post(f"/api/milestones/{milestone_id}/review", json={"decision": "needs_changes"})
+    assert no_feedback.status_code == 422 and error_code(no_feedback) == "feedback_required"
+
+    changes = advisor.post(
+        f"/api/milestones/{milestone_id}/review",
+        json={"decision": "needs_changes", "feedback": "Falta el reporte de resultados."},
+    )
+    assert changes.json()["status"] == "needs_changes"
+
+    resubmitted = student.post(f"/api/milestones/{milestone_id}/submit", json=submission)
+    assert resubmitted.json()["status"] == "submitted"
+    approved = advisor.post(f"/api/milestones/{milestone_id}/review", json={"decision": "approved", "feedback": "Bien."})
+    assert approved.json()["status"] == "approved"
+
+    locked = advisor.put(f"/api/milestones/{milestone_id}", json={"title": "Otro título"})
+    assert locked.status_code == 409 and error_code(locked) == "milestone_locked"
+    assert advisor.delete(f"/api/milestones/{milestone_id}").status_code == 409
+
+    progress = advisee_track(student)["progress"]
+    assert progress["total"] == 5 and progress["approved"] == 2 and progress["percent"] == 40
+
+
+def test_advisor_can_edit_and_delete_pending_milestone(server):
+    advisor = login(ANDRES)
+    track_id = advisee_track(advisor)["application_id"]
+    due = (date.today() + timedelta(days=30)).isoformat()
+    created = advisor.post("/api/milestones", json={"application_id": track_id, "title": "Temporal", "due_date": due}).json()
+    edited = advisor.put(f"/api/milestones/{created['id']}", json={"title": "Temporal editado"})
+    assert edited.status_code == 200 and edited.json()["title"] == "Temporal editado"
+    assert advisor.delete(f"/api/milestones/{created['id']}").status_code == 204
+
+
+# ---------- Stats ----------
+
+
+def test_stats(server):
+    stats = login(ADMIN).get("/api/admin/stats").json()
+    assert stats["topics"]["assigned"] >= 2
+    assert stats["professors"] == 2
+    assert stats["milestones"]["total"] >= 5
+
+
+# ---------- AI assistant ----------
+
+
+def test_ai_disabled_without_credentials(server):
+    student = login(STUDENT)
+    assert student.get("/api/ai/status").json() == {"enabled": False, "model": None}
+    response = login(RIVAL).post("/api/ai/recommendations", json={"interests": "Me gusta la inteligencia artificial"})
+    assert response.status_code == 503 and error_code(response) == "ai_disabled"
+
+
+@pytest.fixture
+def fake_claude(monkeypatch):
+    """Enables the assistant and answers with canned structured outputs."""
+    answers: dict[type, object] = {}
+    monkeypatch.setattr(ai_assistant, "is_enabled", lambda: True)
+    monkeypatch.setattr(ai_assistant, "_ask", lambda system, prompt, output_model: answers[output_model])
+    return answers
+
+
+def test_semantic_duplicate_is_blocked(server, fake_claude):
+    professor = login(LAURA)
+    dropout = topic_by_title(professor, "Detección temprana de deserción estudiantil con aprendizaje automático")
+    fake_claude[ai_assistant._DuplicateAssessment] = ai_assistant._DuplicateAssessment(
+        matches=[
+            ai_assistant._SemanticMatch(topic_id=dropout["id"], similarity=0.92, reason="Mismo problema: predecir abandono."),
+            ai_assistant._SemanticMatch(topic_id=999_999, similarity=0.99, reason="Unknown id must be ignored."),
+        ]
+    )
+    response = professor.post(
+        "/api/topics",
+        json={
+            "title": "Predicción del abandono universitario usando modelos estadísticos",
+            "description": "Anticipar qué alumnos dejarán la carrera combinando calificaciones e interacción "
+            "en el aula virtual para que bienestar intervenga a tiempo.",
+            "research_line": "Analítica",
+            "program": "Ingeniería de Software",
+        },
+    )
+    assert response.status_code == 409
+    match = response.json()["detail"]["similar_topics"][0]
+    assert match["topic_id"] == dropout["id"]
+    assert match["method"] == "semantic" and match["is_duplicate"] is True
+
+
+def test_live_check_skips_ai(server, fake_claude):
+    # No canned answer registered: the AI must not be called when semantic=False.
+    response = login(STUDENT).post("/api/topics/similarity", json={"title": "Algo nuevo", "semantic": False})
+    assert response.status_code == 200 and response.json()["semantic_used"] is False
+
+
+def test_recommendations(server, fake_claude):
+    student = login(RIVAL)
+    air = topic_by_title(student, "Monitoreo de calidad del aire en Pasto con sensores IoT de bajo costo")
+    fake_claude[ai_assistant._RecommendationList] = ai_assistant._RecommendationList(
+        recommendations=[
+            ai_assistant._Recommendation(topic_id=air["id"], fit_score=1.4, reason="Te interesa el hardware."),
+        ]
+    )
+    response = student.post("/api/ai/recommendations", json={"interests": "Me gusta la electrónica y los sensores"})
+    assert response.status_code == 200, response.text
+    [recommendation] = response.json()
+    assert recommendation["title"] == air["title"] and recommendation["fit_score"] == 1.0
+
+
+def test_milestone_plan_and_feedback_draft(server, fake_claude):
+    advisor = login(ANDRES)
+    track = advisee_track(advisor)
+    fake_claude[ai_assistant._MilestonePlan] = ai_assistant._MilestonePlan(
+        milestones=[ai_assistant._PlannedMilestone(title="Pruebas de inyección", description="Informe.", weeks_after_start=3)]
+    )
+    plan = advisor.post(f"/api/ai/tracks/{track['application_id']}/milestone-plan")
+    assert plan.status_code == 200, plan.text
+    suggested = plan.json()["milestones"][0]
+    assert suggested["title"] == "Pruebas de inyección"
+    assert date.fromisoformat(suggested["due_date"]) > date.today()
+
+    submitted = next(m for m in track["milestones"] if m["status"] == "submitted")
+    fake_claude[ai_assistant._FeedbackDraft] = ai_assistant._FeedbackDraft(
+        suggested_decision="needs_changes", strengths=["Buena revisión"], improvements=["Citar fuentes"], feedback="Buen avance."
+    )
+    draft = advisor.post(f"/api/ai/milestones/{submitted['id']}/feedback-draft")
+    assert draft.status_code == 200 and draft.json()["suggested_decision"] == "needs_changes"
+    assert login(LAURA).post(f"/api/ai/milestones/{submitted['id']}/feedback-draft").status_code == 403
