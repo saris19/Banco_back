@@ -67,3 +67,45 @@ def recommend_topics(payload: RecommendationRequest, db: Session = Depends(get_d
         )
         for item in recommendations
     ]
+
+
+@router.post("/tracks/{application_id}/milestone-plan", response_model=MilestonePlanSuggestion)
+def suggest_milestone_plan(application_id: int, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    """Drafts a milestone schedule for the advisor to review; nothing is saved."""
+    application = get_track(db, application_id, user)
+    if not is_advisor(user, application):
+        raise ApiError(status.HTTP_403_FORBIDDEN, "milestone_not_advisor", "Only the student's advisor can manage this milestone.")
+    # New milestones start after the last one already planned.
+    start = max([today(), *(m.due_date for m in application.milestones)])
+    plan = call_assistant(
+        ai_assistant.suggest_milestone_plan,
+        to_topic_context(application.topic),
+        start,
+        [m.title for m in application.milestones],
+    )
+    return MilestonePlanSuggestion(
+        milestones=[SuggestedMilestone(title=m.title, description=m.description, due_date=m.due_date) for m in plan]
+    )
+
+
+@router.post("/milestones/{milestone_id}/feedback-draft", response_model=FeedbackDraft)
+def draft_feedback(milestone_id: int, db: Session = Depends(get_db), user: User = Depends(professor_or_admin)):
+    """Drafts the advisor's review of a submitted milestone; the advisor edits and decides."""
+    milestone = get_milestone_as_advisor(db, milestone_id, user)
+    if milestone.status != MilestoneStatus.SUBMITTED:
+        raise ApiError(status.HTTP_409_CONFLICT, "milestone_not_reviewable", "Only submitted milestones can be reviewed.")
+    draft = call_assistant(
+        ai_assistant.draft_milestone_feedback,
+        to_topic_context(milestone.application.topic),
+        milestone.title,
+        milestone.description,
+        milestone.submission_text,
+        milestone.submission_url,
+        milestone.advisor_feedback,
+    )
+    return FeedbackDraft(
+        suggested_decision=MilestoneStatus(draft.suggested_decision),
+        strengths=draft.strengths,
+        improvements=draft.improvements,
+        feedback=draft.feedback,
+    )
