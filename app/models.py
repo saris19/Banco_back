@@ -93,3 +93,31 @@ class Topic(Base):
     @property
     def pending_count(self) -> int:
         return sum(1 for app in self.applications if app.status == ApplicationStatus.PENDING)
+
+
+class Application(Base):
+    """A student's application to a topic. Once accepted it becomes the
+    student-advisor relationship that milestones hang from."""
+
+    __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("topic_id", "student_id", name="uq_topic_student"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"))
+    student_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    motivation: Mapped[str] = mapped_column(Text)
+    status: Mapped[ApplicationStatus] = mapped_column(
+        Enum(ApplicationStatus), default=ApplicationStatus.PENDING
+    )
+    feedback: Mapped[str] = mapped_column(Text, default="")
+    closure_reason: Mapped[ClosureReason | None] = mapped_column(
+        Enum(ClosureReason, native_enum=False, length=32), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    topic: Mapped[Topic] = relationship(back_populates="applications")
+    student: Mapped[User] = relationship(back_populates="applications")
+    milestones: Mapped[list["Milestone"]] = relationship(
+        back_populates="application", cascade="all, delete-orphan", order_by="Milestone.due_date"
+    )
