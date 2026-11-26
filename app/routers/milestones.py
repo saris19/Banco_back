@@ -145,3 +145,24 @@ def delete_milestone(milestone_id: int, db: Session = Depends(get_db), user: Use
         raise ApiError(status.HTTP_409_CONFLICT, "milestone_locked", "Only milestones without deliveries can be deleted.")
     db.delete(milestone)
     db.commit()
+
+
+# ---------- Student: submit ----------
+
+
+@router.post("/{milestone_id}/submit", response_model=MilestoneOut)
+def submit_milestone(
+    milestone_id: int, payload: MilestoneSubmit, db: Session = Depends(get_db), student: User = Depends(student_only)
+):
+    milestone = get_milestone(db, milestone_id)
+    if milestone.application.student_id != student.id:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "milestone_not_found", "Milestone not found.")
+    if milestone.status not in (MilestoneStatus.PENDING, MilestoneStatus.NEEDS_CHANGES):
+        raise ApiError(status.HTTP_409_CONFLICT, "milestone_not_submittable", "This milestone is not waiting for a delivery.")
+    milestone.submission_text = payload.submission_text.strip()
+    milestone.submission_url = payload.submission_url.strip()
+    milestone.submitted_at = utc_now()
+    milestone.status = MilestoneStatus.SUBMITTED
+    db.commit()
+    db.refresh(milestone)
+    return milestone_to_out(milestone)
