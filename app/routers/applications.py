@@ -103,3 +103,17 @@ def withdraw_application(application_id: int, db: Session = Depends(get_db), stu
     db.commit()
     db.refresh(application)
     return application_to_out(application)
+
+
+@router.get("/received", response_model=list[ApplicationOut])
+def list_received_applications(
+    application_status: ApplicationStatus | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+    user: User = Depends(professor_or_admin),
+):
+    query = select(Application).join(Topic).order_by(Application.created_at.desc())
+    if user.role != UserRole.ADMIN:
+        query = query.where(Topic.professor_id == user.id)
+    if application_status:
+        query = query.where(Application.status == application_status)
+    return [application_to_out(a) for a in db.scalars(query)]
