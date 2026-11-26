@@ -133,3 +133,69 @@ class ApplicationOut(BaseModel):
     closure_reason: ClosureReason | None
     created_at: datetime
     reviewed_at: datetime | None
+
+
+# ---------- Milestones ----------
+
+
+class MilestoneCreate(BaseModel):
+    application_id: int
+    title: str = Field(min_length=3, max_length=160)
+    description: str = Field(default="", max_length=4000)
+    due_date: date
+
+
+class MilestoneUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=160)
+    description: str | None = Field(default=None, max_length=4000)
+    due_date: date | None = None
+
+
+class MilestoneSubmit(BaseModel):
+    submission_text: str = Field(min_length=20, max_length=8000)
+    submission_url: str = Field(default="", max_length=500, pattern=r"^(https?://\S+)?$")
+
+
+class MilestoneReview(BaseModel):
+    decision: Literal[MilestoneStatus.APPROVED, MilestoneStatus.NEEDS_CHANGES]
+    feedback: str = Field(default="", max_length=4000)
+
+
+class MilestoneOut(BaseModel):
+    id: int
+    application_id: int
+    title: str
+    description: str
+    due_date: date
+    status: MilestoneStatus
+    is_overdue: bool
+    submission_text: str
+    submission_url: str
+    submitted_at: datetime | None
+    advisor_feedback: str
+    reviewed_at: datetime | None
+
+
+class ProgressSummary(BaseModel):
+    total: int
+    approved: int
+    submitted: int
+    overdue: int
+    percent: int
+
+
+class ThesisTrackOut(BaseModel):
+    """An accepted application seen as a thesis in progress: who, what, and how far along."""
+
+    application_id: int
+    topic_id: int
+    topic_title: str
+    research_line: str
+    student_id: int
+    student_name: str
+    student_email: str
+    advisor_id: int
+    advisor_name: str
+    accepted_at: datetime | None
+    progress: ProgressSummary
+    milestones: list[MilestoneOut]
